@@ -72,6 +72,17 @@ export default function Dashboard() {
     return () => clearTimeout(t);
   }, [toast]);
 
+  /** How the ledger is ordered: by date (newest or oldest first) or in the order rows were added. */
+  const [order, setOrder] = useState<'newest' | 'oldest' | 'added'>('newest');
+  useEffect(() => {
+    const saved = localStorage.getItem('khata:order');
+    if (saved === 'oldest' || saved === 'added' || saved === 'newest') setOrder(saved);
+  }, []);
+  const changeOrder = (o: typeof order) => {
+    setOrder(o);
+    localStorage.setItem('khata:order', o);
+  };
+
   const days = useMemo(() => {
     if (!entries) return [];
     const byDate = new Map<string, Entry[]>();
@@ -80,14 +91,14 @@ export default function Dashboard() {
       list.push(e);
       byDate.set(e.date, list);
     }
-    return [...byDate.entries()]
-      .sort((a, b) => (a[0] < b[0] ? 1 : -1))
-      .map(([d, list]) => ({
-        date: d,
-        rows: list.sort((a, b) => a.createdAt - b.createdAt),
-        total: list.reduce((s, e) => s + e.total, 0),
-      }));
-  }, [entries]);
+    const groups = [...byDate.entries()].map(([d, list]) => ({
+      date: d,
+      rows: list.sort((a, b) => a.createdAt - b.createdAt),
+      total: list.reduce((s, e) => s + e.total, 0),
+    }));
+    if (order === 'added') return groups.sort((a, b) => a.rows[0].createdAt - b.rows[0].createdAt);
+    return groups.sort((a, b) => (a.date < b.date ? 1 : -1) * (order === 'oldest' ? -1 : 1));
+  }, [entries, order]);
 
   const stats = useMemo(() => {
     const list = entries ?? [];
@@ -290,7 +301,22 @@ export default function Dashboard() {
         )}
 
         <div className="list-head">
-          <h2>Sales by date</h2>
+          <div className="list-title">
+            <h2>Sales by date</h2>
+            <div className="seg seg--order" role="group" aria-label="Order">
+              {(
+                [
+                  ['newest', 'Newest'],
+                  ['oldest', 'Oldest'],
+                  ['added', 'As added'],
+                ] as const
+              ).map(([k, label]) => (
+                <button key={k} type="button" aria-pressed={order === k} className={order === k ? 'on' : ''} onClick={() => changeOrder(k)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="actions">
             {firebaseEnabled && (
               <button type="button" className="outline-btn sheets-btn" onClick={openSheets}>
@@ -313,6 +339,12 @@ export default function Dashboard() {
 
         {days.map((day) => {
           const isToday = day.date === today;
+          // Only the columns this day has data in (e.g. just the sheet's columns for imported days).
+          const used = fields.filter((f) =>
+            day.rows.some((e) => (f.isQty ? e.qty !== 1 : (e.values[f.id] ?? '').trim() !== '')),
+          );
+          const dayFields = used.length ? used : fields;
+          const dayCols = colCount - fields.length + dayFields.length;
           return (
             <section key={day.date} className={isToday ? 'day day--today' : 'day'} aria-label={dateLabel(day.date)}>
               <div className="day-band">
@@ -326,10 +358,10 @@ export default function Dashboard() {
                 </div>
               </div>
               <div className="table-wrap">
-                <table className="t" style={{ minWidth: Math.max(520, 56 + 56 + colCount * 130) }}>
+                <table className="t" style={{ minWidth: Math.max(520, 56 + 56 + dayCols * 130) }}>
                   <colgroup>
                     <col style={{ width: 56 }} />
-                    {fields.map((f) => (
+                    {dayFields.map((f) => (
                       <col key={f.id} style={f.type === 'number' ? { width: '12%' } : undefined} />
                     ))}
                     {showSource && <col style={{ width: 120 }} />}
@@ -340,7 +372,7 @@ export default function Dashboard() {
                   <thead>
                     <tr>
                       <th scope="col">#</th>
-                      {fields.map((f) => (
+                      {dayFields.map((f) => (
                         <th key={f.id} scope="col">
                           {f.label}
                         </th>
@@ -357,7 +389,7 @@ export default function Dashboard() {
                     {day.rows.map((e, i) => (
                       <tr key={e.id}>
                         <td>{i + 1}</td>
-                        {fields.map((f) =>
+                        {dayFields.map((f) =>
                           f.id === firstText?.id ? (
                             <th key={f.id} scope="row">
                               {cell(f, e.values[f.id])}

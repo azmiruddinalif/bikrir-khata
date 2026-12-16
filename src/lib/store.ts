@@ -19,7 +19,7 @@ import {
 } from 'firebase/firestore';
 import { demoMode, getFirebase } from './firebase';
 import { clearGoogleToken, DRIVE_FILE_SCOPE, saveGoogleToken } from './googleSheets';
-import { DEFAULT_FIELDS, FIELDS_VERSION, normalizeEntry } from './types';
+import { FIELDS_VERSION, normalizeEntry } from './types';
 import type { AppUser, Entry, FieldDef, ImportSource, NewEntry, Profile } from './types';
 
 /* ------------------------------------------------------------------ */
@@ -217,23 +217,14 @@ export async function removeEntry(uid: string, id: string) {
  * Imports always fill the default "Product" and "Quantity" columns.
  * If the user removed either, put it back so the imported values show.
  */
-export function withImportFields(fields: FieldDef[]): FieldDef[] {
-  const out = [...fields];
-  for (const d of DEFAULT_FIELDS)
-    if ((d.id === 'name' || d.id === 'qty') && !out.some((f) => f.id === d.id)) out.push(d);
-  return out;
-}
-
 export async function importEntries(
   uid: string,
   entries: NewEntry[],
   source: ImportSource = 'excel',
   fields?: FieldDef[],
 ) {
-  if (fields) {
-    const next = withImportFields(fields);
-    if (next.length !== fields.length) await updateProfile(uid, { fields: next, fieldsVersion: FIELDS_VERSION });
-  }
+  // The sheet's columns become the ledger's fields.
+  if (fields) await updateProfile(uid, { fields, fieldsVersion: FIELDS_VERSION });
   const base = Date.now();
   const rows = entries.map((e, i) => ({ ...e, createdAt: base + i }));
   const fb = getFirebase();

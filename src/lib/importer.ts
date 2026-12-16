@@ -3,21 +3,21 @@
 import { toLatinDigits, todayISO } from './format';
 
 const MONTHS_BN = ['জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর'];
-import type { NewEntry } from './types';
+import type { Entry, FieldDef, NewEntry } from './types';
 
 type Cell = string | number | boolean | Date | null | undefined;
 type Row = Cell[];
 
 const EN_MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
-const HEADERS = {
-  date: ['তারিখ', 'date', 'day', 'দিন'],
-  name: ['পণ্য', 'পণ্যের নাম', 'নাম', 'বিবরণ', 'আইটেম', 'product', 'item', 'name', 'description', 'particular'],
-  qty: ['পরিমাণ', 'সংখ্যা', 'পিস', 'qty', 'quantity', 'pcs', 'piece', 'unit'],
-  price: ['দাম', 'মূল্য', 'রেট', 'একক', 'price', 'rate', 'unit price'],
-  total: ['মোট', 'টাকা', 'total', 'amount', 'subtotal'],
+/** Header words that give a column a special role. Every other column is kept as it is. */
+const ROLE_WORDS = {
+  date: ['তারিখ', 'date', 'day', 'দিন', 'order date'],
+  qty: ['পরিমাণ', 'সংখ্যা', 'পিস', 'qty', 'quantity', 'pcs', 'piece', 'pieces'],
+  price: ['দাম', 'মূল্য', 'রেট', 'একক দাম', 'price', 'rate', 'unit price', 'per piece'],
+  total: ['মোট', 'টাকা', 'total', 'amount', 'subtotal', 'sub total', 'due', 'cod', 'bill', 'বিল', 'বাকি', 'taka', 'tk', 'payable', 'collect', 'collectable', 'cash'],
 } as const;
-type Field = keyof typeof HEADERS;
+type Role = keyof typeof ROLE_WORDS;
 
 const norm = (c: Cell) =>
   c == null ? '' : toLatinDigits(String(c)).trim().toLowerCase().replace(/\s+/g, ' ');
@@ -80,70 +80,134 @@ function monthIndex(word: string) {
   return b >= 0 ? b + 1 : 0;
 }
 
-function findHeader(rows: Row[]) {
-  for (let r = 0; r < Math.min(rows.length, 15); r++) {
-    const cols: Partial<Record<Field, number>> = {};
-    rows[r].forEach((cell, i) => {
-      const v = norm(cell);
-      if (!v) return;
-      (Object.keys(HEADERS) as Field[]).forEach((f) => {
-        if (cols[f] === undefined && HEADERS[f].some((h) => v === h || v.startsWith(h))) cols[f] = i;
-      });
-    });
-    if (cols.name !== undefined && (cols.price !== undefined || cols.total !== undefined)) {
-      return { row: r, cols };
-    }
+/** One sheet column that becomes a ledger field. */
+export type ImportColumn = { label: string; isQty?: boolean };
+
+/** Rows of a sheet with values keyed by the column's label, plus the columns in sheet order. */
+export type ImportResult = { columns: ImportColumn[]; rows: NewEntry[] };
+
+const filledCells = (row: Row) => (row ?? []).filter((c) => c != null && String(c).trim() !== '');
+const isTextCell = (c: Cell) => typeof c === 'string' && c.trim() !== '' && toNumber(c) == null && !toISODate(c);
+
+function roleOf(label: string): Role | null {
+  const v = norm(label);
+  for (const r of ['date', 'qty', 'price', 'total'] as Role[]) {
+    if ((ROLE_WORDS[r] as readonly string[]).some((w) => v === w || v.startsWith(w + ' ') || v.endsWith(' ' + w)))
+      return r;
   }
   return null;
 }
 
-/** Reads rows of one sheet into entries. Handles a date column or date heading rows. */
-export function rowsToEntries(rows: Row[]): NewEntry[] {
-  const header = findHeader(rows);
-  const cols = header?.cols ?? { date: 0, name: 1, qty: 2, price: 3, total: 4 };
-  const start = header ? header.row + 1 : 0;
+/** The header row: the first row (of the top 15) with two or more text cells. */
+function findHeaderRow(rows: Row[]) {
+  for (let r = 0; r < Math.min(rows.length, 15); r++) {
+    const row = rows[r] ?? [];
+    const text = row.filter(isTextCell).length;
+    if (text >= 2 && text >= filledCells(row).length * 0.6) return r;
+  }
+  return -1;
+}
+
+const colName = (i: number) => 'Column ' + (i < 26 ? String.fromCharCode(65 + i) : i + 1);
+
+/** A cell as the sheet shows it. Phone numbers that lost their leading 0 get it back. */
+function cellText(c: Cell): string {
+  if (c == null) return '';
+  if (c instanceof Date) return toISODate(c) ?? '';
+  const t = String(c).trim();
+  return /^1[3-9]\d{8}$/.test(t) ? '0' + t : t;
+}
+
+/**
+ * Reads one sheet just as it is: each column keeps its header name. Date, quantity and
+ * price/amount columns are recognised; a row that is only a date sets the date for the rows below.
+ */
+export function rowsToImport(rows: Row[]): ImportResult {
+  const h = findHeaderRow(rows);
+  const width = Math.max(0, ...rows.map((r) => (r ? r.length : 0)));
+  const labels: string[] = [];
+  for (let i = 0; i < width; i++) {
+    const raw = h >= 0 ? cellText(rows[h]?.[i]) : '';
+    labels.push(raw || colName(i));
+  }
+  const body = rows.slice(h + 1);
+  const used = (i: number) => body.some((r) => r && r[i] != null && String(r[i]).trim() !== '');
+
+  const role: (Role | null)[] = labels.map((l, i) => (h >= 0 && rows[h]?.[i] != null ? roleOf(l) : null));
+  // Without a date header, a column where most cells are dates is the date column.
+  if (!role.includes('date')) {
+    for (let i = 0; i < width; i++) {
+      const vals = body.map((r) => r?.[i]).filter((c) => c != null && String(c).trim() !== '');
+      if (vals.length >= 2 && vals.filter((c) => toISODate(c, true)).length >= vals.length * 0.7) {
+        role[i] = 'date';
+        break;
+      }
+    }
+  }
+  const dateCol = role.indexOf('date');
+  const qtyCol = role.indexOf('qty');
+  const priceCol = role.indexOf('price');
+  const totalCol = role.indexOf('total');
+
+  const fieldCols: number[] = [];
+  for (let i = 0; i < width; i++) {
+    if (i === dateCol || i === priceCol || i === totalCol) continue;
+    if (used(i) || (h >= 0 && cellText(rows[h]?.[i]))) fieldCols.push(i);
+  }
+  const columns: ImportColumn[] = fieldCols.map((i) => (i === qtyCol ? { label: labels[i], isQty: true } : { label: labels[i] }));
+
   const out: NewEntry[] = [];
   let currentDate: string | null = null;
-
-  for (let r = start; r < rows.length; r++) {
-    const row = rows[r];
-    if (!row || row.every((c) => c == null || String(c).trim() === '')) continue;
-
-    const dateCell = cols.date !== undefined ? toISODate(row[cols.date], true) : null;
-    const nameRaw = cols.name !== undefined ? row[cols.name] : null;
-    const name = nameRaw == null ? '' : String(nameRaw).trim();
-
-    // A row that is only a date (e.g. a highlighted "16 December" row) sets the date for the rows below.
-    const filled = row.filter((c) => c != null && String(c).trim() !== '');
+  for (const row of body) {
+    const filled = filledCells(row);
+    if (!filled.length) continue;
+    // A row that is only a date (e.g. a highlighted "16 December" row).
     if (filled.length === 1) {
-      // no serial numbers here: a lone 45000 is more likely a total than a date
       const d = toISODate(filled[0]);
       if (d) {
         currentDate = d;
         continue;
       }
     }
-    if (dateCell) currentDate = dateCell;
-    if (!name || toISODate(name) || /^(মোট|total|সর্বমোট|grand total)/i.test(name)) continue;
+    const first = norm(filled[0]);
+    if (/^(মোট|সর্বমোট|total|grand total|sub ?total)\b/.test(first) && filled.length <= 3) continue;
+    if (dateCol >= 0) {
+      const d = toISODate(row[dateCol], true);
+      if (d) currentDate = d;
+    }
+    const values: Record<string, string> = {};
+    for (const i of fieldCols) {
+      const v = cellText(row[i]);
+      if (v) values[labels[i]] = v;
+    }
+    const q = qtyCol >= 0 ? toNumber(row[qtyCol]) : null;
+    const qty = q && q > 0 ? q : 1;
+    const unit = priceCol >= 0 ? toNumber(row[priceCol]) : null;
+    const total = totalCol >= 0 ? toNumber(row[totalCol]) : null;
+    if (!Object.keys(values).length && unit == null && total == null) continue;
+    if (qtyCol >= 0) values[labels[qtyCol]] = String(qty);
 
-    let qty = cols.qty !== undefined ? toNumber(row[cols.qty]) : null;
-    let price = cols.price !== undefined ? toNumber(row[cols.price]) : null;
-    const total = cols.total !== undefined ? toNumber(row[cols.total]) : null;
-    if (!qty || qty <= 0) qty = 1;
-    if (price == null && total != null) price = total / qty;
-    if (price == null || price < 0) continue;
-
-    const p = Math.round(price * 100) / 100;
-    out.push({
-      date: currentDate ?? todayISO(),
-      values: { name, qty: String(qty) },
-      qty,
-      price: p,
-      priceMode: 'unit',
-      total: Math.round(p * qty * 100) / 100,
-    });
+    const round = (n: number) => Math.round(n * 100) / 100;
+    let entry: NewEntry;
+    if (unit != null && (total == null || qtyCol >= 0)) {
+      entry = { date: '', values, qty, price: round(unit), priceMode: 'unit', total: round(total ?? unit * qty) };
+    } else {
+      const t = total ?? unit ?? 0;
+      entry = { date: '', values, qty, price: round(t), priceMode: 'total', total: round(t) };
+    }
+    entry.date = (dateCol >= 0 ? toISODate(row[dateCol], true) : null) ?? currentDate ?? todayISO();
+    out.push(entry);
   }
-  return out;
+  return { columns, rows: out };
+}
+
+/** Joins several tabs: same-named columns share a field. */
+function mergeResults(list: ImportResult[]): ImportResult {
+  const columns: ImportColumn[] = [];
+  for (const r of list)
+    for (const c of r.columns)
+      if (!columns.some((x) => x.label.toLowerCase() === c.label.toLowerCase())) columns.push(c);
+  return { columns, rows: list.flatMap((r) => r.rows) };
 }
 
 function parseCsv(text: string): Row[] {
@@ -166,35 +230,80 @@ function parseCsv(text: string): Row[] {
   return rows;
 }
 
-/** Every tab of a Google Sheet into ledger entries. */
-export function sheetsToEntries(tabs: Row[][]): NewEntry[] {
-  return tabs.flatMap((rows) => rowsToEntries(rows));
+/** Every tab of a Google Sheet, columns kept as they are. */
+export function sheetsToImport(tabs: Row[][]): ImportResult {
+  return mergeResults(tabs.filter((t) => t.length).map((rows) => rowsToImport(rows)));
 }
 
-/** Entries not already in the ledger (same date, product, qty and price), so a re-import adds no duplicates. */
+const entryKey = (e: NewEntry) => {
+  const vals = Object.values(e.values)
+    .map((v) => String(v).trim().toLowerCase())
+    .filter(Boolean)
+    .sort()
+    .join('|');
+  return `${e.date}|${vals}|${e.total}`;
+};
+
+/** Entries not already in the ledger (same date, same details, same total), so a re-import adds no duplicates. */
 export function onlyNew(incoming: NewEntry[], existing: NewEntry[]) {
-  const key = (e: NewEntry) =>
-    `${e.date}|${(e.values.name ?? '').trim().toLowerCase()}|${e.qty}|${e.total}`;
   const counts = new Map<string, number>();
-  for (const e of existing) counts.set(key(e), (counts.get(key(e)) ?? 0) + 1);
+  for (const e of existing) counts.set(entryKey(e), (counts.get(entryKey(e)) ?? 0) + 1);
   return incoming.filter((e) => {
-    const n = counts.get(key(e)) ?? 0;
+    const n = counts.get(entryKey(e)) ?? 0;
     if (n > 0) {
-      counts.set(key(e), n - 1);
+      counts.set(entryKey(e), n - 1);
       return false;
     }
     return true;
   });
 }
 
-/** Reads an .xlsx or .csv file (every sheet) into ledger entries. */
-export async function readLedgerFile(file: File): Promise<NewEntry[]> {
+/** Reads an .xlsx or .csv file (every sheet), columns kept as they are. */
+export async function readLedgerFile(file: File): Promise<ImportResult> {
   const lower = file.name.toLowerCase();
   if (lower.endsWith('.csv') || file.type === 'text/csv') {
     const text = (await file.text()).replace(/^﻿/, '');
-    return rowsToEntries(parseCsv(text));
+    return rowsToImport(parseCsv(text));
   }
   const { default: readXlsxFile } = await import('read-excel-file/browser');
   const sheets = await readXlsxFile(file);
-  return sheets.flatMap((s) => rowsToEntries(s.data as Row[]));
+  return mergeResults(sheets.map((s) => rowsToImport(s.data as Row[])));
+}
+
+/**
+ * The ledger's fields after an import: the sheet's columns, in sheet order and with their names
+ * (a field with the same name is reused), then the user's other fields that already hold data.
+ * Entry values are moved from column names to field ids.
+ */
+export function planImport(result: ImportResult, fields: FieldDef[], existing: Entry[]) {
+  const sheetFields: FieldDef[] = [];
+  const idOf = new Map<string, string>();
+  for (const c of result.columns) {
+    const same = fields.find((f) => f.label.trim().toLowerCase() === c.label.trim().toLowerCase());
+    const f: FieldDef = same
+      ? { ...same, ...(c.isQty ? { isQty: true } : {}) }
+      : {
+          id: 's_' + Math.random().toString(36).slice(2, 9),
+          label: c.label,
+          type: c.isQty ? 'number' : 'text',
+          ...(c.isQty ? { isQty: true } : {}),
+        };
+    sheetFields.push(f);
+    idOf.set(c.label, f.id);
+  }
+  const hasQty = sheetFields.some((f) => f.isQty);
+  const hasData = (f: FieldDef) =>
+    existing.some((e) => (f.isQty ? e.qty > 1 : (e.values?.[f.id] ?? '').trim() !== ''));
+  const kept = fields
+    .filter((f) => !sheetFields.some((x) => x.id === f.id) && hasData(f))
+    .map((f) => (hasQty && f.isQty ? (({ isQty: _q, ...rest }) => rest)(f) : f));
+  const rows = result.rows.map((e) => {
+    const values: Record<string, string> = {};
+    for (const [label, v] of Object.entries(e.values)) {
+      const id = idOf.get(label);
+      if (id) values[id] = v;
+    }
+    return { ...e, values };
+  });
+  return { fields: [...sheetFields, ...kept], rows };
 }

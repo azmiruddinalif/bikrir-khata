@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { firebaseEnabled } from '@/lib/firebase';
-import { plural } from '@/lib/format';
+import { money, plural } from '@/lib/format';
 import { getGoogleToken, pickSpreadsheet, readSpreadsheet, SheetsError, sheetsErrorText } from '@/lib/googleSheets';
-import { onlyNew, readLedgerFile, sheetsToEntries } from '@/lib/importer';
+import { onlyNew, planImport, readLedgerFile, sheetsToImport, type ImportResult } from '@/lib/importer';
 import { importEntries, updateProfile } from '@/lib/store';
 import type { Entry, FieldDef, ImportSource, NewEntry } from '@/lib/types';
 import { SheetIcon, UploadIcon } from './icons';
@@ -12,7 +12,17 @@ import { SheetIcon, UploadIcon } from './icons';
 export type ImportState =
   | { phase: 'choose' }
   | { phase: 'working'; text: string }
-  | { phase: 'preview'; source: ImportSource; label: string; rows: NewEntry[]; skipped: number }
+  | {
+      phase: 'preview';
+      source: ImportSource;
+      label: string;
+      rows: NewEntry[];
+      skipped: number;
+      /** ledger fields after import (the sheet's columns first) */
+      fields: FieldDef[];
+      /** the sheet's own column names, for the preview */
+      columns: string[];
+    }
   | { phase: 'empty'; source: ImportSource; label: string; reason: 'no-rows' | 'all-exist' }
   | { phase: 'error'; text: string; source: ImportSource };
 
@@ -22,7 +32,12 @@ export function useImporter(uid: string, existing: Entry[], fields?: FieldDef[])
   const existingRef = useRef(existing);
   existingRef.current = existing;
 
-  const settle = useCallback((source: ImportSource, label: string, parsed: NewEntry[]) => {
+  const fieldsRef = useRef(fields);
+  fieldsRef.current = fields;
+
+  const settle = useCallback((source: ImportSource, label: string, result: ImportResult) => {
+    const plan = planImport(result, fieldsRef.current ?? [], existingRef.current);
+    const parsed = plan.rows;
     if (!parsed.length) {
       setState({ phase: 'empty', source, label, reason: 'no-rows' });
       return;
@@ -32,7 +47,15 @@ export function useImporter(uid: string, existing: Entry[], fields?: FieldDef[])
       setState({ phase: 'empty', source, label, reason: 'all-exist' });
       return;
     }
-    setState({ phase: 'preview', source, label, rows: fresh, skipped: parsed.length - fresh.length });
+    setState({
+      phase: 'preview',
+      source,
+      label,
+      rows: fresh,
+      skipped: parsed.length - fresh.length,
+      fields: plan.fields,
+      columns: result.columns.map((c) => c.label),
+    });
   }, []);
 
   /** Returns false when the user cancelled before anything was picked. */
@@ -48,7 +71,7 @@ export function useImporter(uid: string, existing: Entry[], fields?: FieldDef[])
       }
       setState({ phase: 'working', text: `Reading “${picked.name}”…` });
       const tabs = await readSpreadsheet(token, picked.id);
-      settle('sheets', picked.name, sheetsToEntries(tabs));
+      settle('sheets', picked.name, sheetsToImport(tabs));
       return true;
     } catch (e) {
       if (e instanceof SheetsError && e.message === 'cancelled') {
@@ -74,17 +97,17 @@ export function useImporter(uid: string, existing: Entry[], fields?: FieldDef[])
 
   const confirm = useCallback(async () => {
     if (state.phase !== 'preview') return false;
-    const { rows, source } = state;
+    const { rows, source, fields: nextFields } = state;
     setState({ phase: 'working', text: `Adding ${plural(rows.length, 'entry', 'entries')}…` });
     try {
-      await importEntries(uid, rows, source, fields);
+      await importEntries(uid, rows, source, nextFields);
       setState({ phase: 'choose' });
       return true;
     } catch {
       setState({ phase: 'error', source, text: 'Import failed. Please try again.' });
       return false;
     }
-  }, [state, uid, fields]);
+  }, [state, uid]);
 
   const reset = useCallback(() => setState({ phase: 'choose' }), []);
 
@@ -216,6 +239,47 @@ export default function ImportDialog({
                 {preview.skipped > 0 && ` · ${preview.skipped} already in your ledger`}
               </span>
             </div>
+            {preview.columns.length > 0 && (
+              <div className="import-cols">
+                <span>Columns from your sheet</span>
+                <div className="chips">
+                  {preview.columns.map((c) => (
+                    <span key={c} className="col-chip">
+                      {c}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="import-peek">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    {preview.fields
+                      .filter((f) => preview.rows.some((r) => r.values[f.id]))
+                      .map((f) => (
+                        <th key={f.id}>{f.label}</th>
+                      ))}
+                    <th className="num">Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {preview.rows.slice(0, 5).map((r, i) => (
+                    <tr key={i}>
+                      <td>{r.date}</td>
+                      {preview.fields
+                        .filter((f) => preview.rows.some((x) => x.values[f.id]))
+                        .map((f) => (
+                          <td key={f.id}>{r.values[f.id] ?? ''}</td>
+                        ))}
+                      <td className="num">{r.total ? money(r.total) : '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {preview.rows.length > 5 && <div className="import-more">+ {preview.rows.length - 5} more</div>}
+            </div>
             <div className="dialog-actions">
               <button type="button" className="primary-btn" onClick={async () => (await confirm()) && !onboarding && onClose?.()}>
                 <UploadIcon size={20} color="#FFFFFF" />
@@ -238,7 +302,7 @@ export default function ImportDialog({
               <strong>No data here</strong>
               <span>
                 {state.reason === 'no-rows'
-                  ? `No sales rows found in “${state.label}”. Check that the ${state.source === 'sheets' ? 'sheet' : 'file'} has product, quantity and price columns.`
+                  ? `No sales rows found in “${state.label}”. Check that the ${state.source === 'sheets' ? 'sheet' : 'file'} has a header row and some data under it.`
                   : `Every entry in “${state.label}” is already in your ledger. Nothing new to import.`}
               </span>
             </div>
