@@ -30,18 +30,6 @@ export default function OrderPaste({ text, setText, fields, onEdit, onAddAll, on
   /** product typed in the preview for messages that named none (delivery notes) */
   const [typed, setTyped] = useState<Record<number, string>>({});
   const boxRef = useRef<HTMLTextAreaElement>(null);
-  /** text arrived by pasting (not typing): one order then goes straight into the form */
-  const pasted = useRef(Boolean(text));
-
-  useEffect(() => {
-    if (!pasted.current || !text.trim()) return;
-    pasted.current = false;
-    if (orders.length === 1) {
-      onEdit(orders[0]);
-      setText('');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [orders]);
 
   useEffect(() => {
     setHidden(new Set());
@@ -59,8 +47,7 @@ export default function OrderPaste({ text, setText, fields, onEdit, onAddAll, on
     return o.noProduct && p && productField ? { ...o, values: { ...o.values, [productField.id]: p } } : o;
   };
   const visible = orders.map((o, i) => ({ o: withTyped(o, i), i, needsProduct: o.noProduct })).filter((x) => !hidden.has(x.i));
-  const missingProduct = (x: (typeof visible)[number]) => x.needsProduct && !(typed[x.i] ?? '').trim();
-  const ready = visible.filter((x) => !x.o.noPrice && !missingProduct(x));
+  const ready = visible.filter((x) => !x.o.noPrice);
   const sum = ready.reduce((s, x) => s + x.o.total, 0);
 
   const titleField = fields.find((f) => f.id === 'name') ?? fields.find((f) => f.type === 'text');
@@ -75,10 +62,7 @@ export default function OrderPaste({ text, setText, fields, onEdit, onAddAll, on
   const fromClipboard = async () => {
     try {
       const t = await navigator.clipboard.readText();
-      if (t.trim()) {
-        pasted.current = true;
-        setText(t);
-      }
+      if (t.trim()) setText(t);
       else onError('Your clipboard is empty. Copy the order message first.');
     } catch {
       boxRef.current?.focus();
@@ -98,7 +82,6 @@ export default function OrderPaste({ text, setText, fields, onEdit, onAddAll, on
           rows={text ? Math.min(8, Math.max(3, text.split('\n').length)) : 3}
           placeholder={PLACEHOLDER}
           value={text}
-          onPaste={() => (pasted.current = true)}
           onChange={(e) => setText(e.target.value)}
         />
         <div className="paste-tools">
@@ -132,9 +115,7 @@ export default function OrderPaste({ text, setText, fields, onEdit, onAddAll, on
             <div className="paste-head" role="status">
               {hidden.size > 0 && ready.length === 0
                 ? `Add a price to the ${plural(visible.length, 'item')} left`
-                : visible.some(missingProduct)
-                  ? `Found ${plural(visible.length, 'order')}. Type what was ordered, then add.`
-                  : `Found ${plural(visible.length, 'item')}. Check them, then add.`}
+                : `Found ${plural(visible.length, 'item')}. Check them, then add.`}
             </div>
             <ul className="po-list">
               {visible.map(({ o, i, needsProduct }) => {
@@ -145,7 +126,7 @@ export default function OrderPaste({ text, setText, fields, onEdit, onAddAll, on
                 const details = detailFields
                   .filter((f) => o.values[f.id] && !(needsProduct && f.id === customerField?.id))
                   .map((f) => `${f.label}: ${o.values[f.id]}`);
-                const warn = o.noPrice || (needsProduct && !(typed[i] ?? '').trim());
+                const warn = o.noPrice;
                 return (
                   <li key={i} className={warn ? 'po po--warn' : 'po'}>
                     <div className="po-main">
@@ -154,9 +135,8 @@ export default function OrderPaste({ text, setText, fields, onEdit, onAddAll, on
                         <input
                           className="po-product"
                           aria-label={`Product for ${title}`}
-                          placeholder="What did they order? e.g. Cotton saree"
+                          placeholder="Product (optional)"
                           value={typed[i] ?? ''}
-                          autoFocus={i === visible[0]?.i}
                           onChange={(e) => setTyped({ ...typed, [i]: e.target.value })}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
@@ -227,7 +207,7 @@ export default function OrderPaste({ text, setText, fields, onEdit, onAddAll, on
               <div className="paste-sum">
                 Total <strong>{money(sum)}</strong>
                 {ready.length < visible.length && (
-                  <span className="paste-note"> · {plural(visible.length - ready.length, 'item')} without a product or price will wait</span>
+                  <span className="paste-note"> · {plural(visible.length - ready.length, 'item')} without a price will wait</span>
                 )}
               </div>
               <button

@@ -108,14 +108,11 @@ export default function FieldsForm({
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!guardDate()) return;
-    // The product is the one field a sale needs (or any field, if the user removed Product).
-    const productField = fields.find((f) => f.id === 'name');
-    const missing = productField
-      ? !(values[productField.id] ?? '').trim()
-      : fields.some((f) => !f.isQty) && !fields.some((f) => !f.isQty && (values[f.id] ?? '').trim());
+    // Product is optional: a sale needs just one detail (customer, product, address…).
+    const missing = fields.some((f) => !f.isQty) && !fields.some((f) => !f.isQty && (values[f.id] ?? '').trim());
     if (missing) {
-      onError(productField ? 'Enter the product' : 'Fill in at least one field');
-      document.getElementById(`f-${productField?.id ?? fields[0]?.id}`)?.focus();
+      onError('Fill in at least one field, like the customer or product');
+      document.getElementById(`f-${fields.find((f) => !f.isQty)?.id}`)?.focus();
       return;
     }
     if (price.trim() === '' || num(price) < 0) {
@@ -138,42 +135,45 @@ export default function FieldsForm({
     firstRef.current?.focus();
   };
 
-  const editParsed = (o: ParsedOrder) => {
-    // Details with no field yet (e.g. Phone) get a field, so nothing from the paste is lost.
-    const vals = { ...o.values };
+  /** Puts details that fit no field (e.g. Phone) into fields, creating the missing ones. */
+  const placeExtras = (list: ParsedOrder[]) => {
     const added: FieldDef[] = [];
-    for (const e of o.extras) {
-      const label = e.label.trim();
-      const same = [...fields, ...added].find((f) => f.label.trim().toLowerCase() === label.toLowerCase());
-      if (same) {
-        if (!vals[same.id]) vals[same.id] = e.value;
-        continue;
+    const out = list.map((o) => {
+      const vals = { ...o.values };
+      for (const e of o.extras) {
+        const label = e.label.trim();
+        const same = [...fields, ...added].find((f) => f.label.trim().toLowerCase() === label.toLowerCase());
+        if (same) {
+          if (!vals[same.id]) vals[same.id] = e.value;
+          continue;
+        }
+        const f: FieldDef = { id: 'f_' + Math.random().toString(36).slice(2, 9), label, type: 'text' };
+        added.push(f);
+        vals[f.id] = e.value;
       }
-      const f: FieldDef = { id: 'f_' + Math.random().toString(36).slice(2, 9), label, type: 'text' };
-      added.push(f);
-      vals[f.id] = e.value;
-    }
+      return vals;
+    });
     if (added.length) onFieldsChange([...fields, ...added]);
+    return out;
+  };
+
+  const editParsed = (o: ParsedOrder) => {
+    const [vals] = placeExtras([o]);
     setValues(vals);
     setPrice(o.noPrice ? '' : String(o.price));
     if (!o.noPrice && o.priceMode !== priceMode) onPriceModeChange(o.priceMode);
     setTab('manual');
     setFlash(true);
     setTimeout(() => setFlash(false), 1300);
-    setTimeout(() => {
-      const product = document.getElementById('f-name') as HTMLInputElement | null;
-      if (o.noProduct && product) product.focus();
-      else if (o.noPrice) priceRef.current?.focus();
-      else (document.querySelector('.form-foot .add-btn, form .add-btn') as HTMLButtonElement | null)?.focus() ??
-        firstRef.current?.focus();
-    }, 60);
+    setTimeout(() => (o.noPrice ? priceRef : firstRef).current?.focus(), 60);
   };
 
   const addParsed = (list: ParsedOrder[]) => {
     if (!guardDate()) return false;
+    const placed = placeExtras(list);
     onAddMany(
-      list.map((o) =>
-        withSource({ date, values: o.values, qty: o.qty, price: o.price, priceMode: o.priceMode, total: o.total }),
+      list.map((o, i) =>
+        withSource({ date, values: placed[i], qty: o.qty, price: o.price, priceMode: o.priceMode, total: o.total }),
       ),
     );
     return true;
