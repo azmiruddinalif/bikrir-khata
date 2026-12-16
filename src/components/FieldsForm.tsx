@@ -139,13 +139,34 @@ export default function FieldsForm({
   };
 
   const editParsed = (o: ParsedOrder) => {
-    setValues({ ...o.values });
+    // Details with no field yet (e.g. Phone) get a field, so nothing from the paste is lost.
+    const vals = { ...o.values };
+    const added: FieldDef[] = [];
+    for (const e of o.extras) {
+      const label = e.label.trim();
+      const same = [...fields, ...added].find((f) => f.label.trim().toLowerCase() === label.toLowerCase());
+      if (same) {
+        if (!vals[same.id]) vals[same.id] = e.value;
+        continue;
+      }
+      const f: FieldDef = { id: 'f_' + Math.random().toString(36).slice(2, 9), label, type: 'text' };
+      added.push(f);
+      vals[f.id] = e.value;
+    }
+    if (added.length) onFieldsChange([...fields, ...added]);
+    setValues(vals);
     setPrice(o.noPrice ? '' : String(o.price));
     if (!o.noPrice && o.priceMode !== priceMode) onPriceModeChange(o.priceMode);
     setTab('manual');
     setFlash(true);
     setTimeout(() => setFlash(false), 1300);
-    setTimeout(() => (o.noPrice ? priceRef : firstRef).current?.focus(), 60);
+    setTimeout(() => {
+      const product = document.getElementById('f-name') as HTMLInputElement | null;
+      if (o.noProduct && product) product.focus();
+      else if (o.noPrice) priceRef.current?.focus();
+      else (document.querySelector('.form-foot .add-btn, form .add-btn') as HTMLButtonElement | null)?.focus() ??
+        firstRef.current?.focus();
+    }, 60);
   };
 
   const addParsed = (list: ParsedOrder[]) => {

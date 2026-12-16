@@ -30,6 +30,18 @@ export default function OrderPaste({ text, setText, fields, onEdit, onAddAll, on
   /** product typed in the preview for messages that named none (delivery notes) */
   const [typed, setTyped] = useState<Record<number, string>>({});
   const boxRef = useRef<HTMLTextAreaElement>(null);
+  /** text arrived by pasting (not typing): one order then goes straight into the form */
+  const pasted = useRef(Boolean(text));
+
+  useEffect(() => {
+    if (!pasted.current || !text.trim()) return;
+    pasted.current = false;
+    if (orders.length === 1) {
+      onEdit(orders[0]);
+      setText('');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orders]);
 
   useEffect(() => {
     setHidden(new Set());
@@ -63,7 +75,10 @@ export default function OrderPaste({ text, setText, fields, onEdit, onAddAll, on
   const fromClipboard = async () => {
     try {
       const t = await navigator.clipboard.readText();
-      if (t.trim()) setText(t);
+      if (t.trim()) {
+        pasted.current = true;
+        setText(t);
+      }
       else onError('Your clipboard is empty. Copy the order message first.');
     } catch {
       boxRef.current?.focus();
@@ -83,6 +98,7 @@ export default function OrderPaste({ text, setText, fields, onEdit, onAddAll, on
           rows={text ? Math.min(8, Math.max(3, text.split('\n').length)) : 3}
           placeholder={PLACEHOLDER}
           value={text}
+          onPaste={() => (pasted.current = true)}
           onChange={(e) => setText(e.target.value)}
         />
         <div className="paste-tools">
