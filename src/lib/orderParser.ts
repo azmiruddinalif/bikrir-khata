@@ -13,6 +13,8 @@ export type ParsedOrder = {
   extras: { label: string; value: string }[];
   /** no price or total was found */
   noPrice: boolean;
+  /** the ledger has a Product field but the message named no product */
+  noProduct: boolean;
 };
 
 type Draft = {
@@ -134,6 +136,109 @@ const isTotal = (k: string) => inGroup(k, GROUPS.total) || /^মোট|total/.te
  * Customer lines (নাম, ফোন, ঠিকানা) are shared by every item in the same message.
  */
 export function parseOrders(text: string, fields: FieldDef[]): ParsedOrder[] {
+  const product = fields.find((f) => f.id === 'name');
+  const orders = parseContactOrders(text, fields) ?? parseItems(text, fields);
+  return orders.map((o) => ({ ...o, noProduct: Boolean(product && !(o.values[product.id] ?? '').trim()) }));
+}
+
+/* ---------- Courier-style notes: name / address / phone / "Due 870 tk" ---------- */
+
+const PHONE_LINE =
+  /^(?:(?:phone|mobile|cell|contact|ফোন|মোবাইল|নম্বর|নাম্বার)\s*(?:no\.?|নং)?\s*[:：=-]?\s*)?((?:\+?88)?01[3-9]\d{2}[-\s]?\d{3}[-\s]?\d{3})\s*$/iu;
+const AMOUNT_LINE =
+  /^(?:(?:due|cod|c\.o\.d|total|bill|amount|payable|collectable|collect|cash|price|tk|taka|bdt|মোট|বাকি|দাম|টাকা|বিল|কালেক্ট|ক্যাশ)\s*)+[:：=-]?\s*(?:৳|tk\.?|টাকা)?\s*(\d+(?:\.\d+)?)\s*(?:৳|tk\.?|taka|bdt|টাকা|\/-)?\s*(?:only|মাত্র)?\s*$|^(?:৳|tk\.?)?\s*(\d+(?:\.\d+)?)\s*(?:৳|tk\.?|taka|bdt|টাকা|\/-)\s*(?:due|cod|only|মাত্র|বাকি)?\s*$/iu;
+const ADDRESS_WORDS =
+  /(বাজার|রোড|সড়ক|বাড়ি|বাসা|বিল্ডিং|তলা|ফ্ল্যাট|গ্রাম|থানা|উপজেলা|জেলা|পোস্ট|মোড়|লেন|ব্লক|সেক্টর|হাউজ|কলোনি|মহল্লা|ঢাকা|চট্টগ্রাম|বরিশাল|খুলনা|রাজশাহী|সিলেট|রংপুর|ময়মনসিংহ|কুমিল্লা|গাজীপুর|নারায়ণগঞ্জ|\b(?:road|rd|house|flat|floor|block|sector|lane|village|thana|upazila|district|bazar|market|street|avenue|dhaka|chittagong|chattogram|barishal|barisal|khulna|rajshahi|sylhet|rangpur|mymensingh|comilla|cumilla|gazipur|narayanganj)\b)/iu;
+const ITEM_MARK = /(?<=^|[\s\d])[x×]\s*\d|\d\s*(?:pcs|pc|pieces|piece|পিস|টি|টা|সেট)(?=[\s,.;:)]|$)/iu;
+
+const isAddress = (l: string) => ADDRESS_WORDS.test(l) || (l.match(/[,،]/g)?.length ?? 0) >= 2;
+const isPhone = (l: string) => PHONE_LINE.test(cleanNumbers(l));
+
+/**
+ * "সুমি / ঠিকানা / 01312767258 / Due 870 tk": a delivery note with no item lines.
+ * Returns null when the text doesn't look like one, so the item parser takes over.
+ */
+function parseContactOrders(text: string, fields: FieldDef[]): ParsedOrder[] | null {
+  const blocks = text
+    .replace(/\r/g, '')
+    .split(/\n\s*\n/)
+    .map((b) => b.split('\n').map((l) => l.trim()).filter(Boolean))
+    .filter((b) => b.length);
+  const all = blocks.flat();
+  if (!all.length || all.length > 12) return null;
+  if (all.some((l) => KV.test(l) && !isPhone(l) && !AMOUNT_LINE.test(cleanNumbers(l)))) return null;
+  if (all.some((l) => ITEM_MARK.test(cleanNumbers(l)))) return null;
+  const phones = all.filter(isPhone).length;
+  if (!phones && !all.some(isAddress)) return null;
+
+  // Several notes pasted together: a block with a phone starts a new note once the current one has one.
+  const groups: string[][] = [];
+  let cur: string[] = [];
+  let curPhone = false;
+  for (const b of blocks) {
+    const hasPhone = b.some(isPhone);
+    if (phones > 1 && hasPhone && curPhone) {
+      groups.push(cur);
+      cur = [];
+      curPhone = false;
+    }
+    cur.push(...b);
+    curPhone ||= hasPhone;
+  }
+  if (cur.length) groups.push(cur);
+
+  const customerF = matchField('customer', fields);
+  const addressF = matchField('address', fields);
+  const phoneF = matchField('phone', fields);
+  const productF = fields.find((f) => f.id === 'name');
+  const qtyF = fields.find((f) => f.isQty);
+
+  return groups.map((lines) => {
+    let customer = '';
+    let phone = '';
+    let amount: number | undefined;
+    const address: string[] = [];
+    const other: string[] = [];
+    for (const l of lines) {
+      const latin = cleanNumbers(l);
+      const p = latin.match(PHONE_LINE);
+      const a = latin.match(AMOUNT_LINE);
+      if (p && !phone) phone = p[1].replace(/[-\s]/g, '');
+      else if (a && amount === undefined) amount = Number(a[1] ?? a[2]);
+      else if (isAddress(l)) address.push(l);
+      else if (!customer && !/\d/.test(latin) && l.split(/\s+/).length <= 5) customer = l;
+      else other.push(l);
+    }
+    const values: Record<string, string> = {};
+    const extras: { label: string; value: string }[] = [];
+    const put = (f: FieldDef | undefined, label: string, v: string) => {
+      if (!v) return;
+      if (f) values[f.id] = v;
+      else extras.push({ label, value: v });
+    };
+    put(customerF, 'Customer name', customer);
+    put(addressF, 'Address', address.join(', '));
+    put(phoneF, 'Phone', phone);
+    // Anything else (e.g. "Cotton saree") is most likely what was ordered.
+    if (productF && other.length) values[productF.id] = other.join(' · ');
+    else if (other.length) extras.push({ label: 'Note', value: other.join(' · ') });
+    if (qtyF) values[qtyF.id] = '1';
+    return {
+      values,
+      qty: 1,
+      price: amount ?? 0,
+      priceMode: 'total' as PriceMode,
+      total: amount ?? 0,
+      extras,
+      noPrice: amount === undefined,
+      noProduct: false,
+    };
+  });
+}
+
+/* ---------- Item messages: "কটন থ্রি-পিস 2 পিস 1250 টাকা", "Product: …" ---------- */
+
+function parseItems(text: string, fields: FieldDef[]): ParsedOrder[] {
   const nameField = fields.find((f) => f.id === 'name') ?? fields.find((f) => f.type === 'text');
   const qtyField = fields.find((f) => f.isQty);
   const lines = text.replace(/\r/g, '').split('\n');
@@ -281,6 +386,6 @@ export function parseOrders(text: string, fields: FieldDef[]): ParsedOrder[] {
       price = d.total;
       total = d.total;
     }
-    return { values, qty, price, priceMode, total: Math.round(total * 100) / 100, extras, noPrice };
+    return { values, qty, price, priceMode, total: Math.round(total * 100) / 100, extras, noPrice, noProduct: false };
   });
 }

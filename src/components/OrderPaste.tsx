@@ -27,15 +27,28 @@ Georgette orna x1 = 900`;
 export default function OrderPaste({ text, setText, fields, onEdit, onAddAll, onCreateField, onError }: Props) {
   const orders = useMemo(() => parseOrders(text, fields), [text, fields]);
   const [hidden, setHidden] = useState<Set<number>>(new Set());
+  /** product typed in the preview for messages that named none (delivery notes) */
+  const [typed, setTyped] = useState<Record<number, string>>({});
   const boxRef = useRef<HTMLTextAreaElement>(null);
 
-  useEffect(() => setHidden(new Set()), [text]);
+  useEffect(() => {
+    setHidden(new Set());
+    setTyped({});
+  }, [text]);
   useEffect(() => {
     if (!text) boxRef.current?.focus();
   }, [text]);
 
-  const visible = orders.map((o, i) => ({ o, i })).filter((x) => !hidden.has(x.i));
-  const ready = visible.filter((x) => !x.o.noPrice);
+  const productField = fields.find((f) => f.id === 'name');
+  const customerField =
+    fields.find((f) => f.id === 'customer') ?? fields.find((f) => /customer|কাস্টমার|ক্রেতা/i.test(f.label));
+  const withTyped = (o: ParsedOrder, i: number): ParsedOrder => {
+    const p = (typed[i] ?? '').trim();
+    return o.noProduct && p && productField ? { ...o, values: { ...o.values, [productField.id]: p } } : o;
+  };
+  const visible = orders.map((o, i) => ({ o: withTyped(o, i), i, needsProduct: o.noProduct })).filter((x) => !hidden.has(x.i));
+  const missingProduct = (x: (typeof visible)[number]) => x.needsProduct && !(typed[x.i] ?? '').trim();
+  const ready = visible.filter((x) => !x.o.noPrice && !missingProduct(x));
   const sum = ready.reduce((s, x) => s + x.o.total, 0);
 
   const titleField = fields.find((f) => f.id === 'name') ?? fields.find((f) => f.type === 'text');
@@ -103,18 +116,40 @@ export default function OrderPaste({ text, setText, fields, onEdit, onAddAll, on
             <div className="paste-head" role="status">
               {hidden.size > 0 && ready.length === 0
                 ? `Add a price to the ${plural(visible.length, 'item')} left`
-                : `Found ${plural(visible.length, 'item')}. Check them, then add.`}
+                : visible.some(missingProduct)
+                  ? `Found ${plural(visible.length, 'order')}. Type what was ordered, then add.`
+                  : `Found ${plural(visible.length, 'item')}. Check them, then add.`}
             </div>
             <ul className="po-list">
-              {visible.map(({ o, i }) => {
-                const title = (titleField && o.values[titleField.id]) || 'Unnamed item';
+              {visible.map(({ o, i, needsProduct }) => {
+                const who = customerField ? o.values[customerField.id] : '';
+                const title = needsProduct
+                  ? who || 'New order'
+                  : (titleField && o.values[titleField.id]) || 'Unnamed item';
                 const details = detailFields
-                  .filter((f) => o.values[f.id])
+                  .filter((f) => o.values[f.id] && !(needsProduct && f.id === customerField?.id))
                   .map((f) => `${f.label}: ${o.values[f.id]}`);
+                const warn = o.noPrice || (needsProduct && !(typed[i] ?? '').trim());
                 return (
-                  <li key={i} className={o.noPrice ? 'po po--warn' : 'po'}>
+                  <li key={i} className={warn ? 'po po--warn' : 'po'}>
                     <div className="po-main">
                       <div className="po-title">{title}</div>
+                      {needsProduct && (
+                        <input
+                          className="po-product"
+                          aria-label={`Product for ${title}`}
+                          placeholder="What did they order? e.g. Cotton saree"
+                          value={typed[i] ?? ''}
+                          autoFocus={i === visible[0]?.i}
+                          onChange={(e) => setTyped({ ...typed, [i]: e.target.value })}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              (document.querySelector('.paste-foot .add-btn') as HTMLButtonElement | null)?.click();
+                            }
+                          }}
+                        />
+                      )}
                       <div className="po-meta">
                         {!o.noPrice &&
                           (o.priceMode === 'unit'
@@ -176,7 +211,7 @@ export default function OrderPaste({ text, setText, fields, onEdit, onAddAll, on
               <div className="paste-sum">
                 Total <strong>{money(sum)}</strong>
                 {ready.length < visible.length && (
-                  <span className="paste-note"> · {plural(visible.length - ready.length, 'item')} without a price will wait</span>
+                  <span className="paste-note"> · {plural(visible.length - ready.length, 'item')} without a product or price will wait</span>
                 )}
               </div>
               <button

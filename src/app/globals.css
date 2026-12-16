@@ -1884,3 +1884,7 @@ kbd {
   color: #b45309;
   font-weight: 600;
 }
+
+/* delivery-note paste: product typed in the preview */
+.po-product{display:block;width:100%;max-width:340px;margin:6px 0 2px;padding:7px 10px;font:inherit;font-size:13px;border:1px solid var(--line);border-radius:8px;background:#fff;color:inherit}
+.po-product:focus{outline:none;border-color:var(--green);box-shadow:0 0 0 3px var(--green-tint)}
