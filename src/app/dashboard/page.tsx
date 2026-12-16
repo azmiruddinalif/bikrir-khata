@@ -72,6 +72,8 @@ export default function Dashboard() {
     return () => clearTimeout(t);
   }, [toast]);
 
+  /** Day sections open or closed (null: the top day and today are open). */
+  const [openDays, setOpenDays] = useState<Set<string> | null>(null);
   /** Rows ticked for deleting together. */
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [deleting, setDeleting] = useState(false);
@@ -181,13 +183,11 @@ export default function Dashboard() {
 
   const downloadCsv = () => {
     const q = (s: string) => '"' + s.replace(/"/g, '""') + '"';
-    const sorted = [...entries].sort((a, b) =>
-      a.date === b.date ? a.createdAt - b.createdAt : a.date < b.date ? 1 : -1,
-    );
+    const sorted = days.flatMap((d) => d.rows);
     const head = ['Date', 'Source', ...fields.map((f) => f.label), 'Unit price', 'Total'].map(q).join(',');
     const rows = sorted.map((e) =>
       [
-        e.date,
+        q(dateLabel(e.date)),
         q(sourceOf(e.source)?.label ?? ''),
         ...fields.map((f) => q(e.values[f.id] ?? '')),
         e.priceMode === 'unit' ? e.price : '',
@@ -201,6 +201,27 @@ export default function Dashboard() {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   };
+
+  const downloadXlsx = async () => {
+    try {
+      const { downloadExcel } = await import('@/lib/exportExcel');
+      await downloadExcel(days, fields, `sales-${today}.xlsx`);
+    } catch (err) {
+      console.error(err);
+      setToast({ text: 'Couldn’t make the Excel file. Try CSV instead.', error: true });
+    }
+  };
+
+  /** Day sections open or closed. Until the user toggles, the top day and today are open. */
+  const isOpen = (date: string) =>
+    openDays ? openDays.has(date) : date === today || date === days[0]?.date;
+  const toggleDay = (date: string) => {
+    const next = new Set(openDays ?? days.filter((d) => isOpen(d.date)).map((d) => d.date));
+    if (next.has(date)) next.delete(date);
+    else next.add(date);
+    setOpenDays(next);
+  };
+  const allOpen = days.length > 0 && days.every((d) => isOpen(d.date));
 
   const logout = async () => {
     await signOutUser();
@@ -350,6 +371,15 @@ export default function Dashboard() {
                 </button>
               ))}
             </div>
+            {days.length > 1 && (
+              <button
+                type="button"
+                className="mini-btn mini-btn--quiet expand-all"
+                onClick={() => setOpenDays(allOpen ? new Set() : new Set(days.map((d) => d.date)))}
+              >
+                {allOpen ? 'Collapse all' : 'Expand all'}
+              </button>
+            )}
           </div>
           <div className="actions">
             {firebaseEnabled && (
@@ -358,6 +388,10 @@ export default function Dashboard() {
                 Import from Sheets
               </button>
             )}
+            <button type="button" className="outline-btn" onClick={downloadXlsx} disabled={!entries.length} title="One sheet per date">
+              <DownloadIcon />
+              Excel
+            </button>
             <button type="button" className="outline-btn" onClick={downloadCsv} disabled={!entries.length}>
               <DownloadIcon />
               CSV
@@ -403,9 +437,29 @@ export default function Dashboard() {
           const dayIds = day.rows.map((e) => e.id);
           const dayTicked = dayIds.filter((id) => selected.has(id)).length;
           return (
-            <section key={day.date} className={isToday ? 'day day--today' : 'day'} aria-label={dateLabel(day.date)}>
-              <div className="day-band">
+            <section
+              key={day.date}
+              className={`day${isToday ? ' day--today' : ''}${isOpen(day.date) ? ' day--open' : ' day--closed'}`}
+              aria-label={dateLabel(day.date)}
+            >
+              <div
+                className="day-band"
+                role="button"
+                tabIndex={0}
+                aria-expanded={isOpen(day.date)}
+                aria-controls={`day-${day.date}`}
+                onClick={() => toggleDay(day.date)}
+                onKeyDown={(ev) => {
+                  if (ev.key === 'Enter' || ev.key === ' ') {
+                    ev.preventDefault();
+                    toggleDay(day.date);
+                  }
+                }}
+              >
                 <div className="day-title">
+                  <svg className="day-chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M9 6l6 6-6 6" />
+                  </svg>
                   <h3>{dateLabel(day.date)}</h3>
                   <span className="day-weekday">{weekday(day.date)}</span>
                   {isToday && <span className="today-pill">Today</span>}
@@ -414,7 +468,8 @@ export default function Dashboard() {
                   {plural(day.rows.length, 'entry', 'entries')} · Day total <strong>{money(day.total)}</strong>
                 </div>
               </div>
-              <div className="table-wrap">
+              {isOpen(day.date) && (
+              <div className="table-wrap" id={`day-${day.date}`}>
                 <table className="t" style={{ minWidth: Math.max(520, 56 + 56 + dayCols * 130) }}>
                   <colgroup>
                     <col style={{ width: 76 }} />
@@ -502,6 +557,7 @@ export default function Dashboard() {
                   </tbody>
                 </table>
               </div>
+              )}
             </section>
           );
         })}

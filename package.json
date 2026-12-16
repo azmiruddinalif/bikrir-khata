@@ -2,16 +2,17 @@
   "name": "bikrir-khata",
   "version": "1.0.0",
   "scripts": {
-    "dev": "next dev --webpack",
-    "build": "next build --webpack",
-    "start": "next start"
+    "dev": "node init && next dev --webpack",
+    "build": "node init && next build --webpack",
+    "start": "node init && next start"
   },
   "dependencies": {
     "firebase": "^13.5.1",
     "next": "^16.5.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "read-excel-file": "^9.3.28"
+    "read-excel-file": "^9.3.28",
+    "write-excel-file": "4.1.17"
   },
   "devDependencies": {
     "@next/swc-wasm-nodejs": "^16.5.2",

@@ -1919,3 +1919,12 @@ kbd {
 .bulk-del:hover{background:#a93526}
 .bulk-del:disabled{opacity:.6;cursor:wait}
 @media print{.pick input,.bulk-bar{display:none}}
+
+/* day sections as an accordion */
+.day-band{cursor:pointer;user-select:none}
+.day-band:focus-visible{outline:2px solid var(--green);outline-offset:-2px}
+.day-chev{flex:none;color:var(--muted);transition:transform .15s ease}
+.day--open .day-chev{transform:rotate(90deg)}
+.day--closed .day-band{border-bottom:0}
+.expand-all{margin-left:2px}
+@media print{.day--closed .table-wrap{display:table}.day-chev{display:none}}
