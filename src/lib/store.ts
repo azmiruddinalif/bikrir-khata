@@ -212,6 +212,25 @@ export async function removeEntry(uid: string, id: string) {
   );
 }
 
+/** Deletes several entries at once. */
+export async function removeEntries(uid: string, ids: string[]) {
+  const fb = getFirebase();
+  if (fb) {
+    for (let i = 0; i < ids.length; i += 450) {
+      const batch = writeBatch(fb.db);
+      for (const id of ids.slice(i, i + 450)) batch.delete(doc(fb.db, 'users', uid, 'entries', id));
+      await batch.commit();
+    }
+    return;
+  }
+  const drop = new Set(ids);
+  const list = demoRead<Entry[]>(demoKey(uid, 'entries'), []);
+  demoWrite(
+    demoKey(uid, 'entries'),
+    list.filter((x) => !drop.has(x.id)),
+  );
+}
+
 /** Bulk import from the user's old Excel file, then mark onboarding done. */
 /**
  * Imports always fill the default "Product" and "Quantity" columns.

@@ -1907,3 +1907,15 @@ kbd {
 .seg--order button.on{background:#fff;color:var(--green-dark);box-shadow:0 1px 2px rgba(0,0,0,.08)}
 .seg--order button:focus-visible{outline:2px solid var(--green);outline-offset:1px}
 @media print{.seg--order{display:none}}
+
+/* bulk delete */
+.pick{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font:inherit}
+.pick input{width:16px;height:16px;margin:0;accent-color:var(--green);cursor:pointer}
+.row--picked td,.row--picked th{background:#fdf1ee}
+.bulk-bar{position:sticky;top:8px;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 12px;padding:10px 14px;border-radius:12px;background:var(--ink);color:#fff;font-size:13px;box-shadow:0 6px 20px rgba(0,0,0,.18)}
+.bulk-bar .mini-btn--quiet{color:#e8ece9}
+.bulk-actions{display:flex;align-items:center;gap:6px}
+.bulk-del{border:0;border-radius:8px;padding:7px 14px;background:#c4402f;color:#fff;font:inherit;font-weight:600;font-size:13px;cursor:pointer}
+.bulk-del:hover{background:#a93526}
+.bulk-del:disabled{opacity:.6;cursor:wait}
+@media print{.pick input,.bulk-bar{display:none}}

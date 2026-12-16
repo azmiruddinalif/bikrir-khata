@@ -7,7 +7,7 @@ import ImportDialog, { useImporter } from '@/components/ImportDialog';
 import { Brand, CheckIcon, DownloadIcon, SheetIcon, TrashIcon, UploadIcon } from '@/components/icons';
 import { firebaseEnabled } from '@/lib/firebase';
 import { dateLabel, money, monthName, nf, plural, todayISO, weekday } from '@/lib/format';
-import { addEntry, removeEntry, signOutUser, updateProfile, watchEntries, watchProfile } from '@/lib/store';
+import { addEntry, removeEntries, removeEntry, signOutUser, updateProfile, watchEntries, watchProfile } from '@/lib/store';
 import { DEFAULT_FIELDS, displayFields, FIELDS_VERSION, sourceOf, upgradeFields, type Entry, type FieldDef, type PriceMode, type Profile } from '@/lib/types';
 import { useAuth } from '@/lib/useAuth';
 
@@ -71,6 +71,24 @@ export default function Dashboard() {
     const t = setTimeout(() => setToast(null), 3500);
     return () => clearTimeout(t);
   }, [toast]);
+
+  /** Rows ticked for deleting together. */
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [deleting, setDeleting] = useState(false);
+  useEffect(() => {
+    // Forget ticks on rows that are gone.
+    if (!entries || !selected.size) return;
+    const ids = new Set(entries.map((e) => e.id));
+    if ([...selected].some((id) => !ids.has(id))) setSelected(new Set([...selected].filter((id) => ids.has(id))));
+  }, [entries, selected]);
+  const toggle = (ids: string[], on: boolean) => {
+    const next = new Set(selected);
+    for (const id of ids) {
+      if (on) next.add(id);
+      else next.delete(id);
+    }
+    setSelected(next);
+  };
 
   /** How the ledger is ordered: by date (newest or oldest first) or in the order rows were added. */
   const [order, setOrder] = useState<'newest' | 'oldest' | 'added'>('newest');
@@ -143,6 +161,22 @@ export default function Dashboard() {
   const onDelete = (e: Entry) => {
     const label = (firstText && e.values[firstText.id]) || 'this entry';
     if (window.confirm(`Delete "${label}"? This can’t be undone.`)) removeEntry(user.uid, e.id);
+  };
+
+  const selectedTotal = entries.filter((e) => selected.has(e.id)).reduce((s, e) => s + e.total, 0);
+  const deleteSelected = async () => {
+    const n = selected.size;
+    if (!n || !window.confirm(`Delete ${plural(n, 'entry', 'entries')}? This can’t be undone.`)) return;
+    setDeleting(true);
+    try {
+      await removeEntries(user.uid, [...selected]);
+      setSelected(new Set());
+      setToast({ text: `Deleted ${plural(n, 'entry', 'entries')}` });
+    } catch {
+      setToast({ text: 'Couldn’t delete. Check your connection and try again.', error: true });
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const downloadCsv = () => {
@@ -335,6 +369,27 @@ export default function Dashboard() {
           </div>
         </div>
 
+        {selected.size > 0 && (
+          <div className="bulk-bar" role="region" aria-label="Selected entries">
+            <span>
+              <strong>{plural(selected.size, 'entry', 'entries')}</strong> selected · {money(selectedTotal)}
+            </span>
+            <div className="bulk-actions">
+              {selected.size < entries.length && (
+                <button type="button" className="mini-btn mini-btn--quiet" onClick={() => setSelected(new Set(entries.map((e) => e.id)))}>
+                  Select all {entries.length}
+                </button>
+              )}
+              <button type="button" className="mini-btn mini-btn--quiet" onClick={() => setSelected(new Set())}>
+                Clear
+              </button>
+              <button type="button" className="bulk-del" onClick={deleteSelected} disabled={deleting}>
+                {deleting ? 'Deleting…' : `Delete ${selected.size}`}
+              </button>
+            </div>
+          </div>
+        )}
+
         {days.length === 0 && <div className="empty">No sales yet. Add your first one above, or paste an order message.</div>}
 
         {days.map((day) => {
@@ -345,6 +400,8 @@ export default function Dashboard() {
           );
           const dayFields = used.length ? used : fields;
           const dayCols = colCount - fields.length + dayFields.length;
+          const dayIds = day.rows.map((e) => e.id);
+          const dayTicked = dayIds.filter((id) => selected.has(id)).length;
           return (
             <section key={day.date} className={isToday ? 'day day--today' : 'day'} aria-label={dateLabel(day.date)}>
               <div className="day-band">
@@ -360,7 +417,7 @@ export default function Dashboard() {
               <div className="table-wrap">
                 <table className="t" style={{ minWidth: Math.max(520, 56 + 56 + dayCols * 130) }}>
                   <colgroup>
-                    <col style={{ width: 56 }} />
+                    <col style={{ width: 76 }} />
                     {dayFields.map((f) => (
                       <col key={f.id} style={f.type === 'number' ? { width: '12%' } : undefined} />
                     ))}
@@ -371,7 +428,20 @@ export default function Dashboard() {
                   </colgroup>
                   <thead>
                     <tr>
-                      <th scope="col">#</th>
+                      <th scope="col" className="col-pick">
+                        <label className="pick">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select all entries on ${dateLabel(day.date)}`}
+                            checked={dayTicked === dayIds.length}
+                            ref={(el) => {
+                              if (el) el.indeterminate = dayTicked > 0 && dayTicked < dayIds.length;
+                            }}
+                            onChange={(ev) => toggle(dayIds, ev.target.checked)}
+                          />
+                          <span>#</span>
+                        </label>
+                      </th>
                       {dayFields.map((f) => (
                         <th key={f.id} scope="col">
                           {f.label}
@@ -387,8 +457,18 @@ export default function Dashboard() {
                   </thead>
                   <tbody>
                     {day.rows.map((e, i) => (
-                      <tr key={e.id}>
-                        <td>{i + 1}</td>
+                      <tr key={e.id} className={selected.has(e.id) ? 'row--picked' : undefined}>
+                        <td className="col-pick">
+                          <label className="pick">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select entry ${i + 1}`}
+                              checked={selected.has(e.id)}
+                              onChange={(ev) => toggle([e.id], ev.target.checked)}
+                            />
+                            <span>{i + 1}</span>
+                          </label>
+                        </td>
                         {dayFields.map((f) =>
                           f.id === firstText?.id ? (
                             <th key={f.id} scope="row">
