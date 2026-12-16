@@ -38,7 +38,7 @@ const iso = (y: number, m: number, d: number) => {
 };
 
 /** Turns any date-looking cell into YYYY-MM-DD, or null. */
-export function toISODate(c: Cell, allowSerial = false): string | null {
+export function toISODate(c: Cell, allowSerial = false, year?: number): string | null {
   if (c instanceof Date) {
     if (isNaN(c.getTime())) return null;
     // xlsx dates arrive as UTC midnight
@@ -69,6 +69,21 @@ export function toISODate(c: Cell, allowSerial = false): string | null {
   if (m) {
     const mon = monthIndex(m[1]);
     if (mon) return iso(+m[3], mon, +m[2]);
+  }
+  if (year) {
+    // No year written: "21 Nov", "21November", "22Nov", "21-Nov", "Nov 21", "21/11"
+    m = s.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s\-/.,]*([^\s\-/.,\d]{3,})\.?$/);
+    if (m) {
+      const mon = monthIndex(m[2]);
+      if (mon) return iso(year, mon, +m[1]);
+    }
+    m = s.match(/^([^\s\-/.,\d]{3,})[\s\-/.,]*(\d{1,2})(?:st|nd|rd|th)?$/);
+    if (m) {
+      const mon = monthIndex(m[1]);
+      if (mon) return iso(year, mon, +m[2]);
+    }
+    m = s.match(/^(\d{1,2})[/.](\d{1,2})$/);
+    if (m) return iso(year, +m[2], +m[1]);
   }
   return null;
 }
@@ -122,12 +137,28 @@ function cellText(c: Cell): string {
  * Reads one sheet just as it is: each column keeps its header name. Date, quantity and
  * price/amount columns are recognised; a row that is only a date sets the date for the rows below.
  */
-export function rowsToImport(rows: Row[]): ImportResult {
+export function rowsToImport(rows: Row[], tabTitle = ''): ImportResult {
+  // Dates written without a year ("21 Nov") take it from the tab name ("November 2026"),
+  // else from the last full date above, else this year (last year if that would be in the future).
+  const titleYear = Number(toLatinDigits(tabTitle).match(/\b(19|20)\d{2}\b/)?.[0]) || 0;
+  let lastYear = titleYear;
+  const thisYear = Number(todayISO().slice(0, 4));
+  const readDate = (c: Cell, serial: boolean) => {
+    const full = toISODate(c, serial);
+    if (full) {
+      lastYear = Number(full.slice(0, 4));
+      return full;
+    }
+    const y = lastYear || thisYear;
+    const d = toISODate(c, false, y);
+    if (d && !lastYear && d > todayISO()) return toISODate(c, false, y - 1);
+    return d;
+  };
   const h = findHeaderRow(rows);
   const width = Math.max(0, ...rows.map((r) => (r ? r.length : 0)));
   const labels: string[] = [];
   for (let i = 0; i < width; i++) {
-    const raw = h >= 0 ? cellText(rows[h]?.[i]) : '';
+    const raw = h >= 0 ? cellText(rows[h]?.[i]).replace(/\s+/g, ' ').trim() : '';
     labels.push(raw || colName(i));
   }
   const body = rows.slice(h + 1);
@@ -138,7 +169,7 @@ export function rowsToImport(rows: Row[]): ImportResult {
   if (!role.includes('date')) {
     for (let i = 0; i < width; i++) {
       const vals = body.map((r) => r?.[i]).filter((c) => c != null && String(c).trim() !== '');
-      if (vals.length >= 2 && vals.filter((c) => toISODate(c, true)).length >= vals.length * 0.7) {
+      if (vals.length >= 2 && vals.filter((c) => toISODate(c, true, thisYear)).length >= vals.length * 0.7) {
         role[i] = 'date';
         break;
       }
@@ -155,6 +186,9 @@ export function rowsToImport(rows: Row[]): ImportResult {
     if (used(i) || (h >= 0 && cellText(rows[h]?.[i]))) fieldCols.push(i);
   }
   const columns: ImportColumn[] = fieldCols.map((i) => (i === qtyCol ? { label: labels[i], isQty: true } : { label: labels[i] }));
+  // A price column with words in it ("Paid") also shows as a column, so those words aren't lost.
+  for (const i of [priceCol, totalCol])
+    if (i >= 0 && body.some((r) => r && cellText(r[i]) && toNumber(r[i]) == null)) columns.push({ label: labels[i] });
 
   const out: NewEntry[] = [];
   let currentDate: string | null = null;
@@ -163,7 +197,9 @@ export function rowsToImport(rows: Row[]): ImportResult {
     if (!filled.length) continue;
     // A row that is only a date (e.g. a highlighted "16 December" row).
     if (filled.length === 1) {
-      const d = toISODate(filled[0]);
+      // A lone number is a date only in the date column (else it's more likely a total).
+      const at = (row ?? []).findIndex((c) => c != null && String(c).trim() !== '');
+      const d = readDate(filled[0], at === dateCol || (dateCol < 0 && at === 0));
       if (d) {
         currentDate = d;
         continue;
@@ -171,9 +207,10 @@ export function rowsToImport(rows: Row[]): ImportResult {
     }
     const first = norm(filled[0]);
     if (/^(মোট|সর্বমোট|total|grand total|sub ?total)\b/.test(first) && filled.length <= 3) continue;
+    let rowDate: string | null = null;
     if (dateCol >= 0) {
-      const d = toISODate(row[dateCol], true);
-      if (d) currentDate = d;
+      rowDate = readDate(row[dateCol], true);
+      if (rowDate) currentDate = rowDate;
     }
     const values: Record<string, string> = {};
     for (const i of fieldCols) {
@@ -189,13 +226,19 @@ export function rowsToImport(rows: Row[]): ImportResult {
 
     const round = (n: number) => Math.round(n * 100) / 100;
     let entry: NewEntry;
-    if (unit != null && (total == null || qtyCol >= 0)) {
+    // Words in a price column ("Paid", "Free") are kept as they are.
+    for (const i of [priceCol, totalCol]) {
+      if (i < 0) continue;
+      const v = cellText(row[i]);
+      if (v && toNumber(row[i]) == null) values[labels[i]] = v;
+    }
+    if (unit != null && qtyCol >= 0) {
       entry = { date: '', values, qty, price: round(unit), priceMode: 'unit', total: round(total ?? unit * qty) };
     } else {
       const t = total ?? unit ?? 0;
       entry = { date: '', values, qty, price: round(t), priceMode: 'total', total: round(t) };
     }
-    entry.date = (dateCol >= 0 ? toISODate(row[dateCol], true) : null) ?? currentDate ?? todayISO();
+    entry.date = rowDate ?? currentDate ?? todayISO();
     out.push(entry);
   }
   return { columns, rows: out };
@@ -231,8 +274,8 @@ function parseCsv(text: string): Row[] {
 }
 
 /** Every tab of a Google Sheet, columns kept as they are. */
-export function sheetsToImport(tabs: Row[][]): ImportResult {
-  return mergeResults(tabs.filter((t) => t.length).map((rows) => rowsToImport(rows)));
+export function sheetsToImport(tabs: { title: string; values: Row[] }[]): ImportResult {
+  return mergeResults(tabs.filter((t) => t.values.length).map((t) => rowsToImport(t.values, t.title)));
 }
 
 const entryKey = (e: NewEntry) => {
@@ -267,7 +310,7 @@ export async function readLedgerFile(file: File): Promise<ImportResult> {
   }
   const { default: readXlsxFile } = await import('read-excel-file/browser');
   const sheets = await readXlsxFile(file);
-  return mergeResults(sheets.map((s) => rowsToImport(s.data as Row[])));
+  return mergeResults(sheets.map((s) => rowsToImport(s.data as Row[], s.sheet)));
 }
 
 /**

@@ -167,7 +167,7 @@ async function gfetch<T>(url: string, token: string): Promise<T> {
 export type SheetValues = (string | number | boolean | null)[][];
 
 /** Reads every tab of a spreadsheet. Numbers stay numbers; dates come as the sheet shows them. */
-export async function readSpreadsheet(token: string, id: string): Promise<SheetValues[]> {
+export async function readSpreadsheet(token: string, id: string): Promise<{ title: string; values: SheetValues }[]> {
   const base = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(id)}`;
   const meta = await gfetch<{ sheets?: { properties: { title: string } }[] }>(
     `${base}?fields=sheets.properties.title`,
@@ -177,7 +177,8 @@ export async function readSpreadsheet(token: string, id: string): Promise<SheetV
   if (!titles.length) return [];
   const params = new URLSearchParams({
     valueRenderOption: 'UNFORMATTED_VALUE',
-    dateTimeRenderOption: 'FORMATTED_STRING',
+    // Real date cells come as serial numbers, so the year Sheets stored is kept.
+    dateTimeRenderOption: 'SERIAL_NUMBER',
     majorDimension: 'ROWS',
   });
   for (const t of titles) params.append('ranges', `'${t.replace(/'/g, "''")}'`);
@@ -185,5 +186,5 @@ export async function readSpreadsheet(token: string, id: string): Promise<SheetV
     `${base}/values:batchGet?${params.toString()}`,
     token,
   );
-  return (data.valueRanges ?? []).map((v) => v.values ?? []);
+  return (data.valueRanges ?? []).map((v, i) => ({ title: titles[i] ?? '', values: v.values ?? [] }));
 }
